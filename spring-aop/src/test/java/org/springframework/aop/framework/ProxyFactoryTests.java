@@ -5,10 +5,13 @@
 
 package org.springframework.aop.framework;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.aopalliance.intercept.MethodInterceptor;
 import org.aopalliance.intercept.MethodInvocation;
@@ -28,6 +31,7 @@ import org.springframework.beans.testfixture.beans.TestBean;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.testfixture.TimeStamped;
+import org.springframework.util.ReflectionUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatRuntimeException;
@@ -399,6 +403,21 @@ class ProxyFactoryTests {
 		CharSequence proxy = (CharSequence) pf.getProxy(cl);
 		assertThat(proxy).asString().isEqualTo(target);
 		assertThat(pf.getProxyClass(cl)).isSameAs(proxy.getClass());
+	}
+
+	@Test
+	void interfaceProxyUsesCachedDeclaredMethods() {
+		ReflectionUtils.clearCache();
+		new ProxyFactory(new TestBean()).getProxy();
+		assertThat(declaredMethodsCache()).containsKey(ITestBean.class);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<Class<?>, Method[]> declaredMethodsCache() {
+		Field field = ReflectionUtils.findField(ReflectionUtils.class, "declaredMethodsCache");
+		assertThat(field).isNotNull();
+		ReflectionUtils.makeAccessible(field);
+		return (Map<Class<?>, Method[]>) ReflectionUtils.getField(field, null);
 	}
 
 	@Test
