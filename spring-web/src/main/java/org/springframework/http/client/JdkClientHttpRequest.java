@@ -272,8 +272,7 @@ class JdkClientHttpRequest extends AbstractStreamingClientHttpRequest {
 
 		private TimeoutHandler(CompletableFuture<HttpResponse<InputStream>> future, Duration timeout) {
 
-			this.timeoutFuture = new CompletableFuture<Void>()
-					.completeOnTimeout(null, timeout.toMillis(), TimeUnit.MILLISECONDS);
+			this.timeoutFuture = completeOnTimeout(timeout);
 
 			this.timeoutFuture.thenRun(() -> {
 				this.timeout.set(true);
@@ -287,6 +286,39 @@ class JdkClientHttpRequest extends AbstractStreamingClientHttpRequest {
 					// ignore
 				}
 			});
+		}
+
+		/**
+		 * Create the timeout future, exposing the system ClassLoader as thread
+		 * context ClassLoader for the time of scheduling the timeout.
+		 * <p>The JDK may start its shared delay thread from the current thread,
+		 * and that thread keeps the context ClassLoader it inherits for the
+		 * lifetime of the JVM. The system ClassLoader is what the common pool's
+		 * worker threads use as well.
+		 * <p>Dependent actions of any {@code orTimeout} or {@code completeOnTimeout}
+		 * future may run on that thread, and see the system ClassLoader as context
+		 * ClassLoader when this call starts it. On JDK 17 and 21, the thread also
+		 * inherits the caller's {@code AccessControlContext}, through which a web
+		 * application's ClassLoader may remain reachable.
+		 */
+		private static CompletableFuture<Void> completeOnTimeout(Duration timeout) {
+			Thread currentThread = Thread.currentThread();
+			ClassLoader threadContextClassLoader = currentThread.getContextClassLoader();
+			ClassLoader systemClassLoader = ClassLoader.getSystemClassLoader();
+			boolean overrideClassLoader = (threadContextClassLoader != null &&
+					threadContextClassLoader != systemClassLoader);
+			if (overrideClassLoader) {
+				currentThread.setContextClassLoader(systemClassLoader);
+			}
+			try {
+				return new CompletableFuture<Void>()
+						.completeOnTimeout(null, timeout.toMillis(), TimeUnit.MILLISECONDS);
+			}
+			finally {
+				if (overrideClassLoader) {
+					currentThread.setContextClassLoader(threadContextClassLoader);
+				}
+			}
 		}
 
 		public @Nullable InputStream wrapInputStream(HttpResponse<InputStream> response) {

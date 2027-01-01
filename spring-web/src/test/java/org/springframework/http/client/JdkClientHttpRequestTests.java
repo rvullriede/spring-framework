@@ -17,16 +17,21 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AutoClose;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -34,6 +39,7 @@ import static org.mockito.Mockito.when;
 /**
  * Unit tests for {@link JdkClientHttpRequest}.
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class JdkClientHttpRequestTests {
 
 	private final HttpClient client = mock(HttpClient.class);
@@ -50,6 +56,68 @@ class JdkClientHttpRequestTests {
 
 		assertThatThrownBy(() -> createRequest(Duration.ofMillis(10)).executeInternal(new HttpHeaders(), null))
 				.isExactlyInstanceOf(HttpTimeoutException.class);
+	}
+
+	@Test
+	@Order(1)  // must schedule the first timeout in this class
+	@SuppressWarnings("unchecked")
+	void timeoutDoesNotRetainContextClassLoader() throws Exception {
+		CompletableFuture<HttpResponse<InputStream>> future = new CompletableFuture<>();
+		when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(future);
+		ClassLoader classLoader = new ClassLoader(getClass().getClassLoader()) {};
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+
+		// The JDK starts its delay thread once per JVM, in the ThreadGroup of
+		// the thread that schedules the first timeout.
+		ThreadGroup threadGroup = new ThreadGroup("timeout");
+		Thread thread = new Thread(threadGroup, () -> {
+			try {
+				createRequest(Duration.ofMillis(10)).executeInternal(new HttpHeaders(), null);
+			}
+			catch (Throwable ex) {
+				failure.set(ex);
+			}
+		});
+		thread.setContextClassLoader(classLoader);
+		thread.start();
+		thread.join();
+
+		assertThat(failure.get()).isExactlyInstanceOf(HttpTimeoutException.class);
+		Thread[] startedThreads = new Thread[threadGroup.activeCount()];
+		threadGroup.enumerate(startedThreads);
+		assumeThat(startedThreads).as("JDK delay thread started by an earlier timeout").isNotEmpty();
+		assertThat(startedThreads).noneMatch(started -> started.getContextClassLoader() == classLoader);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void timeoutKeepsSystemContextClassLoaderUntouched() throws Exception {
+		CompletableFuture<HttpResponse<InputStream>> future = new CompletableFuture<>();
+		when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(future);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+
+		// Like the JDK's InnocuousThread, which runs Cleaner actions
+		Thread thread = new Thread(() -> {
+			try {
+				createRequest(Duration.ofMillis(10)).executeInternal(new HttpHeaders(), null);
+			}
+			catch (Throwable ex) {
+				failure.set(ex);
+			}
+		}) {
+			@Override
+			public void setContextClassLoader(@Nullable ClassLoader classLoader) {
+				throw new SecurityException("setContextClassLoader");
+			}
+			@Override
+			public ClassLoader getContextClassLoader() {
+				return ClassLoader.getSystemClassLoader();
+			}
+		};
+		thread.start();
+		thread.join();
+
+		assertThat(failure.get()).isExactlyInstanceOf(HttpTimeoutException.class);
 	}
 
 	@Test
